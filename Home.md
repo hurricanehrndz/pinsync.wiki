@@ -46,12 +46,13 @@ See **[[Sync Model]]** for how these guarantees are built, and
 | Platform | `push` | `pull` | Notes |
 |---|:---:|:---:|---|
 | Linux (amd64) | ✅ | ✅ | Pure Go, no C toolchain. |
-| macOS (arm64 / amd64) | ⛔ | ✅ | Roles Anywhere via Keychain. |
+| macOS (arm64 / amd64) | ✅ | ✅ | Roles Anywhere via Keychain. |
 | Windows (amd64) | ⛔ | ✅ | Roles Anywhere via CNG. |
 
-> `push` is **POSIX-only** on purpose: it records POSIX permission bits, which
-> would be synthetic on Windows. The intended shape is **push from CI (Linux),
-> pull on devices (macOS / Windows / Linux)**.
+> `push` runs on any **POSIX** platform (Linux and macOS) — it records POSIX
+> permission bits, so **only Windows is rejected**, where those bits would be
+> synthetic. The intended workflow is **push from CI, pull on devices (macOS /
+> Windows / Linux)**.
 
 ### Supported data stores
 
