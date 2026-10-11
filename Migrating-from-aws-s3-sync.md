@@ -9,6 +9,25 @@ bucket in place.
 > [[Push and Pull#credentials]]). For an S3-compatible store such as MinIO, add
 > `-endpoint-url`.
 
+## Do you need to adopt?
+
+Probably not, if the tree is cheap to upload. Run a plain push instead:
+
+```sh
+pinsync push -bucket my-bucket -prefix cfg/prod ./config-tree
+```
+
+With no manifest in the prefix yet, push uploads every file with its SHA256 and
+then writes the manifest. Each object then carries a SHA256, which is what later
+pushes check before skipping a file. Machines that already have the files
+download nothing on their first pull, because their local hashes match.
+
+Adopting doesn't avoid that upload, it only postpones it. `aws s3 sync` objects
+usually have no stored SHA256, so the first normal push after adopting uploads
+every file anyway (see step 4). Adopt only when machines must start pulling
+before you can afford a full upload, for example a large tree on a slow link.
+The rest of this page assumes that's your case.
+
 ## Before you start
 
 - You still have the local source tree, the same `./config-tree` that
