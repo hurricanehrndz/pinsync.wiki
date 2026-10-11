@@ -1,91 +1,90 @@
 # pinsync
 
-**pinsync keeps a directory on a fleet of devices byte-for-byte identical to a
-tree you publish once to object storage — safely, atomically, and without ever
-trusting the network or the local disk to have gotten it right.**
+pinsync publishes a directory to S3 and mirrors it onto other machines, byte for
+byte. You run `push` wherever the source tree lives, and `pull` wherever a copy
+should exist. Each pull checks every byte against the published manifest and
+swaps the finished tree into place with one rename. A machine that was offline,
+half-synced or had a file corrupted gets the exact published tree on its next
+pull.
 
-You publish a config tree from CI with `push`; every device mirrors it down
-with `pull`. A device that was offline, half-synced, or had its files corrupted
-converges to the exact published tree on the next run — by construction, not by
-guesswork.
+Pushing config from CI to a fleet of managed laptops is the case it was built
+for. It works just as well from a workstation to one server, or between two
+laptops.
 
----
+## What you get
 
-## Why pinsync
+- **Whole snapshots only.** Pull builds the new tree beside the destination and
+  renames it into place, so nothing ever reads a half-updated directory.
+- **Hash-checked downloads.** Pull hashes every file it downloads and compares
+  it with the manifest's SHA256 before the file goes live. It doesn't rely on
+  S3's checksum for this.
+- **Permissions come along.** Push records each file's POSIX mode in the
+  manifest, and pull applies it on Linux and macOS. `aws s3 sync` stores no
+  permissions at all.
+- **Local damage gets fixed.** Pull re-hashes the existing tree on every run.
+  A corrupted file gets downloaded again, a stray file is left out of the new
+  tree, and an interrupted earlier run is recovered first.
+- **The bucket gets fixed too.** Before push skips an unchanged file, it checks
+  the stored object's SHA256 and size. A missing or altered object gets
+  uploaded again.
+- **No-op runs are cheap.** Pull hardlinks unchanged files from the existing
+  tree, so a pull with nothing new downloads nothing.
 
-- **Atomic snapshots.** A device only ever sees a *complete* published tree,
-  never a half-written one. The destination directory is swapped into place in
-  a single rename.
-- **Verified end to end.** Every file is content-addressed by SHA256. A
-  corrupted or truncated download can't slip through — it's re-hashed and
-  rejected before it's ever made live.
-- **Self-healing.** Locally corrupted files, leftover junk, or an interrupted
-  previous run all converge to the correct tree. No manual cleanup.
-- **No listing, no delete phase.** pull reads one manifest and fetches exactly
-  what it names — nothing more. Extraneous local files simply don't survive the
-  swap.
-- **Cheap re-syncs.** Unchanged files are hardlinked from the existing tree
-  instead of re-downloaded, so a no-op pull moves almost no bytes.
-
-See **[[Sync Model]]** for how these guarantees are built, and
-**[[Push and Pull]]** for exactly what each command does.
-
----
+[[Sync Model]] explains how each of these works. [[Push and Pull]] covers every
+flag and output line.
 
 ## Requirements
 
 | | |
 |---|---|
-| **Runtime** | A single static binary — no runtime dependencies. |
-| **Build** | Go 1.26+ (only if building from source). |
-| **Credentials** | AWS credentials via the standard SDK chain, or IAM Roles Anywhere on managed devices. See [[Push and Pull#credentials]]. |
-| **Network** | Reachability to your S3 (or S3-compatible) endpoint. |
+| Runtime | One static binary with no runtime dependencies. |
+| Build | Go 1.26+, only if you build from source. |
+| Credentials | The standard AWS SDK chain, or IAM Roles Anywhere on managed macOS and Windows devices. See [[Push and Pull#credentials]]. |
+| Network | Access to your S3 or S3-compatible endpoint. |
 
-### Supported platforms
+### Platforms
 
 | Platform | `push` | `pull` | Notes |
 |---|:---:|:---:|---|
-| Linux (amd64) | ✅ | ✅ | Pure Go, no C toolchain. |
-| macOS (arm64 / amd64) | ✅ | ✅ | Roles Anywhere via Keychain. |
-| Windows (amd64) | ⛔ | ✅ | Roles Anywhere via CNG. |
+| Linux (amd64) | yes | yes | Pure Go, no C toolchain. |
+| macOS (arm64, amd64) | yes | yes | Roles Anywhere through the Keychain. |
+| Windows (amd64) | no | yes | Roles Anywhere through CNG. |
 
-> `push` runs on any **POSIX** platform (Linux and macOS) — it records POSIX
-> permission bits, so **only Windows is rejected**, where those bits would be
-> synthetic. The intended workflow is **push from CI, pull on devices (macOS /
-> Windows / Linux)**.
+Push records POSIX permission bits, so it refuses to run on Windows, where those
+bits would be made up. Linux and macOS can both push and pull.
 
-### Supported data stores
+### Storage
 
-pinsync speaks the **S3 API**. That means:
-
-- **AWS S3** — the default.
-- **S3-compatible object stores** (e.g. **MinIO**) — point pinsync at them with
-  `-endpoint-url`, which also switches on path-style addressing.
-
-There is no other backend; the manifest and content are plain S3 objects.
-
----
+pinsync talks to the S3 API. That means AWS S3 by default, or any
+S3-compatible store such as MinIO or RustFS through `-endpoint-url`, which also
+turns on path-style addressing. The manifest and content are plain S3 objects,
+and there is no other backend.
 
 ## Quick start
 
-Publish a tree from CI:
+Publish a tree:
 
 ```sh
 pinsync push -bucket my-bucket -prefix cfg/prod ./config-tree
 ```
 
-Mirror it onto a device:
+Mirror it somewhere else:
 
 ```sh
 pinsync pull -bucket my-bucket -prefix cfg/prod /etc/myapp
 ```
 
-For what lands where in the bucket, see **[[Layout]]**.
+Clean up objects that no manifest references anymore:
 
----
+```sh
+pinsync prune -bucket my-bucket -prefix cfg/prod -apply
+```
 
-## Where to next
+[[Layout]] shows what lands where in the bucket.
 
-- **[[Layout]]** — what the published tree and manifest look like in S3.
-- **[[Sync Model]]** — the manifest, atomicity, verification, and self-healing.
-- **[[Push and Pull]]** — every flag, the output you'll see, and what to expect.
+## Pages
+
+- [[Layout]]: the published tree and manifest in S3.
+- [[Sync Model]]: the manifest, the swap, verification and recovery.
+- [[Push and Pull]]: commands, flags, output and pruning.
+- [[Migrating from aws s3 sync]]: adopting a bucket that `aws s3 sync` filled.

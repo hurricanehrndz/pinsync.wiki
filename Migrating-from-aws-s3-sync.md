@@ -1,44 +1,42 @@
 # Migrating from aws s3 sync
 
-You already have a bucket populated by `aws s3 sync` from a local tree, and you
-want devices to start mirroring it with `pinsync pull` — without re-uploading
-every byte. The content is already in S3; all that's missing is the one thing
-pinsync reads first: a **manifest**. This page adopts that bucket in place.
+You have a bucket that `aws s3 sync` filled from a local tree, and you want
+machines to mirror it with `pinsync pull`. The content is already in S3. What's
+missing is the one thing pull reads first, a manifest. This page adopts the
+bucket in place.
 
-> The examples use AWS-form commands and assume credentials are configured (see
-> [[Push and Pull#credentials]]); against an S3-compatible store such as MinIO,
-> add `-endpoint-url`.
+> The examples use AWS and assume credentials are set up (see
+> [[Push and Pull#credentials]]). For an S3-compatible store such as MinIO, add
+> `-endpoint-url`.
 
-## Preconditions
+## Before you start
 
-- You **still have the local source tree** — the same `./config-tree` that
-  `aws s3 sync` uploaded. Adoption builds the manifest from this tree, so it must
-  match what's in the bucket.
-- The bucket/prefix was populated **from that tree** by `aws s3 sync` (`s3://my-bucket/cfg/prod`).
-- `pinsync` is installed on the machine that holds the source tree (adopting is a
-  `push`, so this is a POSIX host — see [[Push and Pull]]).
+- You still have the local source tree, the same `./config-tree` that
+  `aws s3 sync` uploaded. Adoption builds the manifest from it, so it has to
+  match the bucket.
+- `aws s3 sync` filled `s3://my-bucket/cfg/prod` from that tree.
+- `pinsync` is installed on the machine with the source tree. Adopting is a
+  `push`, so that machine runs Linux or macOS.
 
-> **If the local tree is gone, adoption is out of scope.** A manifest records a
-> full-content SHA256 and POSIX mode for every file; neither can be recovered
-> from an `aws s3 sync` bucket (its stored checksums are usually CRC-family
-> and/or multipart composites, not the full-object SHA256 pinsync needs, and S3
-> keeps no POSIX modes). Rebuild the tree, or publish it fresh with a plain
-> `pinsync push`.
+> If the local tree is gone, adoption won't work. A manifest needs each file's
+> full SHA256 and POSIX mode, and an `aws s3 sync` bucket has neither. Its stored
+> checksums are usually CRC-family or multipart composites, and S3 keeps no
+> POSIX modes. Rebuild the tree or publish it fresh with a plain `pinsync push`.
 
 ## Why a manifest is needed
 
-`pinsync pull` fetches `<prefix>/manifest.json` **before touching anything** and
-treats it as the single source of truth — it never lists the bucket. An
-`aws s3 sync` bucket has all the content objects but **no manifest**, so it is
-invisible to pull until one is published. See [[Sync Model]] for why the manifest
-is the only thing pull trusts, and [[Layout]] for where it lives.
+`pinsync pull` fetches `<prefix>/manifest.json` before it touches anything and
+trusts nothing else. It never lists the bucket. An `aws s3 sync` bucket has the
+content but no manifest, so pull can't see it until one exists. [[Sync Model]]
+explains why the manifest is all pull trusts, and [[Layout]] shows where it
+lives.
 
-Adoption creates that manifest from your local tree and publishes **only the
-manifest** — the content bytes are already in S3, so nothing is re-uploaded.
+`push -adopt` builds that manifest from your local tree and uploads only the
+manifest. Pull can use the bucket right away, with no content re-uploaded.
 
-## Step 1 — preview the adoption
+## Step 1: preview the adoption
 
-Confirm the file set pinsync would describe, without writing anything:
+Check which files the manifest would describe, without writing anything:
 
 ```sh
 pinsync push -adopt -dry-run -bucket my-bucket -prefix cfg/prod ./config-tree
@@ -48,10 +46,10 @@ pinsync push -adopt -dry-run -bucket my-bucket -prefix cfg/prod ./config-tree
 would adopt: publish manifest describing 3 files to s3://my-bucket/cfg/prod (no content uploaded)
 ```
 
-The count should match the tree you originally synced. If it's off, the local
-tree drifted from what's in the bucket — reconcile that before adopting.
+The count should match the tree you synced. If it doesn't, the local tree has
+drifted from the bucket. Fix that before adopting.
 
-## Step 2 — publish the manifest
+## Step 2: publish the manifest
 
 ```sh
 pinsync push -adopt -bucket my-bucket -prefix cfg/prod ./config-tree
@@ -61,15 +59,14 @@ pinsync push -adopt -bucket my-bucket -prefix cfg/prod ./config-tree
 adopted: published manifest for 3 files to s3://my-bucket/cfg/prod (no content uploaded)
 ```
 
-This uploads **only** `manifest.json`. No content object is re-uploaded — `-adopt`
-skips the diff-and-upload phase entirely and trusts that the bytes named in the
-manifest are already present in S3. The next step proves that trust is warranted.
+This uploads only `manifest.json`. `-adopt` skips the compare, the object checks
+and the uploads, and trusts that the bytes the manifest names are already in S3.
+Step 3 proves that trust is deserved.
 
-## Step 3 — verify by round-trip
+## Step 3: check with a round trip
 
-`-adopt` published a manifest built from your local tree; it did **not** check
-that S3 actually holds those bytes. Prove the whole snapshot is sound by pulling
-it into a throwaway directory and comparing back to the source:
+`-adopt` didn't check that S3 holds the bytes your manifest describes. Pull into
+a scratch directory and compare it with the source:
 
 ```sh
 pinsync pull -bucket my-bucket -prefix cfg/prod /tmp/pinsync-verify
@@ -80,7 +77,7 @@ diff -r ./config-tree /tmp/pinsync-verify
 pulled 3 files: 3 downloaded, 0 linked, 0 copied
 ```
 
-A clean `pull` and a silent `diff -r` mean adoption is sound:
+A clean pull and a silent `diff -r` mean the adoption is sound:
 
 ```mermaid
 flowchart LR
@@ -90,82 +87,82 @@ flowchart LR
   C -->|clean| D{"diff -r source<br/>vs pulled tree"}
   D -->|identical| F["adoption sound: manifest,<br/>S3 content, and source agree"]
   D -->|differs| G2["drift: source no longer matches<br/>the published snapshot"]
-  G --> H["repair: pinsync push -full,<br/>then re-run the round-trip"]
+  G --> H["repair: pinsync push,<br/>then run the round trip again"]
   G2 --> H
 ```
 
-The two legs close the loop:
+Each half proves something different:
 
-- **Pull proves S3 content matches the manifest.** Every downloaded object is
-  hashed as it lands and checked against its manifest entry, independently of
-  S3's own checksum. A non-error `pull` into an empty directory is itself the
-  proof that every referenced object exists and hash-matches. See
-  [[Sync Model#pull-fetch--hash--stage--swap]].
-- **`diff -r` closes the loop to the local tree.** With S3↔manifest already
-  proven by the pull, a byte-identical pulled tree means the manifest — and
-  therefore S3 — faithfully represents your source.
+- The pull proves the S3 content matches the manifest. Pull hashes every object
+  as it lands and compares it with its manifest entry, separately from S3's own
+  checksum. A pull into an empty directory that doesn't fail proves that every
+  object the manifest names exists and matches. See
+  [[Sync Model#pull-fetch-hash-stage-swap]].
+- `diff -r` proves the manifest matches your local tree. With S3 and the
+  manifest already shown to agree, an identical pulled tree means S3 holds
+  exactly your source.
 
-Note the round-trip verifies **content only**. It cannot check permission bits:
-pull applies the manifest's modes to the files it writes, so the pulled tree
-carries whatever modes adoption recorded — see the mode-bits caveat below.
+The round trip checks content only, not permissions. Pull applies the
+manifest's modes to everything it writes, so the pulled tree has whatever modes
+adoption recorded. See the caveat about modes below.
 
-If the pull fails with a hash mismatch, or the trees differ, the S3 bytes
-drifted from your local tree (an `aws s3 sync` that raced an edit, an
-out-of-band overwrite, corruption). Repair it by re-uploading the content in
-full:
+If the pull fails on a hash mismatch, or the trees differ, the bytes in S3 have
+drifted from your local tree. An `aws s3 sync` that raced an edit, an overwrite
+from somewhere else, or corruption can all cause it. Run a normal push to fix
+it:
 
 ```sh
-pinsync push -full -bucket my-bucket -prefix cfg/prod ./config-tree
+pinsync push -bucket my-bucket -prefix cfg/prod ./config-tree
 ```
 
-`-full` skips the differential diff and re-uploads every file, then re-publishes
-the manifest last. Re-run Step 3 to confirm the round-trip is now clean.
+Push checks every object it would skip and uploads the ones that don't match,
+then publishes the manifest. Run step 3 again to confirm the round trip is clean.
 
-## Step 4 — cut over
+## Step 4: cut over
 
-Once the round-trip is clean, adoption is complete:
+Once the round trip is clean, adoption is done:
 
-- **Point consumers at `pinsync pull`.** Devices mirror the tree atomically and
-  self-heal on every run (see [[Push and Pull]]).
-- **Use plain `pinsync push` for ongoing updates.** After adoption, a normal
-  push is differential — it fetches the remote manifest, diffs it against your
-  local tree, and uploads **only** changed files, manifest last:
+- Point machines at `pinsync pull`. They mirror the tree in one swap and fix
+  local damage on every run. See [[Push and Pull]].
+- Use plain `pinsync push` for updates.
 
-  ```sh
-  pinsync push -bucket my-bucket -prefix cfg/prod ./config-tree
-  ```
+Expect the first push after adoption to re-upload every file once:
 
-  ```
-  pushed 1 of 3 files (2 unchanged) to s3://my-bucket/cfg/prod
-  ```
+```
+pushed 3 of 3 files (3 repaired, 0 unchanged) to s3://my-bucket/cfg/prod
+```
 
-  A push with nothing changed uploads nothing and reports
-  `up to date: 3 files unchanged at s3://my-bucket/cfg/prod`.
+Push only skips a file after it confirms the object's stored SHA256, and
+`aws s3 sync` objects usually don't have one. Recent AWS CLI versions default to
+CRC checksums, and large files go up in multiple parts. That first push replaces
+each object with a single-part upload that carries a SHA256. After that, pushes
+upload only what changed:
 
-Retire `aws s3 sync` for this prefix at this point.
+```
+pushed 1 of 3 files (2 unchanged) to s3://my-bucket/cfg/prod
+```
+
+A push with nothing changed uploads nothing and prints
+`up to date: 3 files unchanged at s3://my-bucket/cfg/prod`.
+
+Stop running `aws s3 sync` for this prefix now.
 
 ## Caveats
 
-- **POSIX mode bits are not recovered from S3.** Adopt records the modes of your
-  **local** tree, because S3 stores none. Whatever permission bits the source
-  files carry are what every consumer will get. Verify they're correct *before*
-  Step 2 — the Step 3 round-trip cannot surface a wrong mode, because pull
-  applies the manifest's modes to everything it writes.
-- **Cheap remote verification is unreliable here, hence the round-trip.**
-  `aws s3 sync` typically uploads with CRC-family checksums and sends large files
-  multipart, whose stored ETag/checksum is a per-part composite. A single-shot
-  SHA256 comparison against those objects won't match, so you cannot verify the
-  bucket cheaply by comparing checksums without downloading — Step 3 downloads
-  and re-hashes instead.
-- **Don't run `aws s3 sync` and pinsync against the same prefix during the
-  transition.** A concurrent `aws s3 sync` can overwrite content out from under a
-  published manifest, breaking the atomic-snapshot invariant. Cut over cleanly.
-- **Orphaned objects are never deleted.** pinsync issues no deletes and never
-  lists the bucket. On any push after adoption, `pinsync push -dry-run` reports
-  paths that were in the previous manifest but are gone from your local tree as
-  `would orphan <path>`; they stay in the bucket, simply unreferenced. Objects
-  that `aws s3 sync` left behind but that were never in a manifest are likewise
-  harmless — pull only ever fetches what the current manifest names.
-- **`pinsync push -full` is the repair path.** For out-of-band S3 corruption or
-  drift that differential push would skip (it trusts the remote manifest), `-full`
-  forces a complete re-upload. It is mutually exclusive with `-adopt`.
+- **Modes come from your local tree.** S3 stores no permission bits, so adoption
+  records the modes your source files have, and every machine that pulls gets
+  them. Check them before step 2. The step 3 round trip can't catch a wrong mode,
+  because pull applies the manifest's modes to everything it writes.
+- **Don't run `aws s3 sync` and pinsync on the same prefix during the switch.**
+  An `aws s3 sync` can overwrite content behind a published manifest. The next
+  push repairs it, but until then pulls fail their hash check. Switch over in
+  one go.
+- **Leftover objects are harmless, and `prune` can clear them.** Pull only
+  fetches what the current manifest names. Objects that `aws s3 sync` left
+  behind, and objects a later push stopped referencing, stay in the bucket until
+  you run `pinsync prune`. See [[Push and Pull#prune-delete-unreferenced-objects]].
+  `push -dry-run` lists paths that dropped out of the manifest as
+  `would orphan <path>`.
+- **`-full` re-uploads everything without checking.** Normal push already
+  repairs objects that don't match, so you rarely need it. It can't be combined
+  with `-adopt`.
